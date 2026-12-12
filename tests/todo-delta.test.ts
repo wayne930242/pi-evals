@@ -43,7 +43,7 @@ test("deltas equal full checkpoints for work, evidence, plan, labels, emitted re
 		checkpoint(1, [one], "prompt"),
 		{ ...assistant(t(2), [call("plan", "todo", { action: "create" })]), id: "call", parentId: "e1" },
 		compact ? delta(3, "e1", [two], "call") : checkpoint(3, [one, two], "call"),
-		{ ...result(t(4), "plan", "todo", { details: { tasks: [one] } }), id: "result", parentId: "e3" },
+		{ ...result(t(4), "plan", "todo", { details: compact ? { action: "create", partial: true, rows: [{ id: 2, status: two.status }] } : { action: "create", tasks: [one, two] } }), id: "result", parentId: "e3" },
 		{ ...assistant(t(5), [], 3), id: "cost", parentId: "result" },
 		compact ? delta(6, "e3", [done, three], "cost", imported) : checkpoint(6, [one, done, three], "cost", imported),
 		compact ? delta(7, "e6", [task(1, "completed")]) : checkpoint(7, [task(1, "completed"), done, three], "e6"),
@@ -111,13 +111,38 @@ test("a malformed checkpoint cannot interrupt or seed a valid chain", () => {
 
 test("pre-ledger rpiv plan results still count, and a broken ledger never falls back to display rows", () => {
 	const tasks = [task(1, "pending", { graph: "single-loop" })];
-	const plan = (state: Row) => read([
+	const plan = (state: Row, details: Row) => read([
 		{ type: "message", timestamp: t(0), message: { role: "system", sections: { "straw-boss": "You are the standing main of Herdr tab 4" } } },
 		assistant(t(1), [call("p", "todo", { action: "create" })]), state,
-		result(t(3), "p", "todo", { details: { tasks } }),
+		result(t(3), "p", "todo", { details }),
 	]).summary.evals.plan_names_graph?.explanation;
-	assert.equal(plan(custom(t(2), "rpiv-todo-state", { tasks, nextId: 2 })), "graph_at_first_create");
-	assert.equal(plan(delta(2, "missing", tasks)), "no_plan");
+	assert.equal(plan(custom(t(2), "rpiv-todo-state", { tasks, nextId: 2 }), { tasks, nextId: 2 }), "graph_at_first_create");
+	assert.equal(plan(delta(2, "missing", tasks), { action: "create", partial: true, rows: tasks }), "no_plan");
+	assert.equal(plan(checkpoint(2, []), { action: "create", partial: true, tasks }), "no_plan");
+});
+
+test("parallel legacy creates use their own full results, not the last sibling's checkpoint", () => {
+	const tasks = [task(1, "pending"), task(2, "pending"), task(3, "pending", { graph: "single-loop" })];
+	const entries = [
+		{ type: "message", timestamp: t(0), message: { role: "system", sections: { "straw-boss": "You are the standing main of Herdr tab 4" } } },
+		assistant(t(1), tasks.map(({ id }) => call(`p${id}`, "todo", { action: "create" }))),
+		...tasks.map(({ id }) => checkpoint(id + 1, tasks.slice(0, id), id === 1 ? null : `e${id}`)),
+		...tasks.map(({ id }) => result(t(4 + id), `p${id}`, "todo", { details: { action: "create", tasks: tasks.slice(0, id), nextId: id + 1 } })),
+	];
+	assert.equal(read(entries).summary.evals.plan_names_graph?.explanation, "kept_planning_without_graph");
+});
+
+test("nextId exceeds every resulting id; duplicate checkpoint ids are readable but cannot seed a delta", () => {
+	const start = checkpoint(1, [task(5, "pending")]);
+	for (const [id, nextId] of [[1, 5], [6, 6]]) {
+		const entries = [start, delta(2, "e1", [task(id, "in_progress")], "e1", { nextId })];
+		assert.equal(itemOnBranch(entries, "local"), undefined);
+		assert.equal(read(entries).summary.work?.items.length, 1);
+	}
+	const duplicates = checkpoint(2, [task(1, "completed"), task(1, "completed", { evidence })], "e1");
+	const entries = [start, duplicates, delta(3, "e2", [task(2, "in_progress")])];
+	assert.equal(read(entries).summary.evals.todo_evidence?.value, 0.5);
+	assert.equal(itemOnBranch(entries, "local"), undefined);
 });
 
 test("31 deltas per branch, then a checkpoint resets both depth and task identity", () => {
