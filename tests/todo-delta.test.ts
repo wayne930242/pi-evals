@@ -101,6 +101,25 @@ test("invalid deltas have no partial effect, cannot serve as bases, and do not h
 	assert.equal(itemOnBranch(broken, "local"), undefined);
 });
 
+test("a malformed checkpoint cannot interrupt or seed a valid chain", () => {
+	const start = checkpoint(1, [task(1, "pending")]);
+	const bad = checkpoint(2, [task(1, "completed"), task(2, "unknown")], "e1");
+	const entries = [start, bad, delta(3, "e2", [task(3, "pending")]), delta(4, "e1", [task(1, "in_progress")], "e3")];
+	assert.deepEqual(read(entries).summary.work?.items.map((x) => [x.id, x.status, x.start]), [[1, "in_progress", t(4)]]);
+	assert.equal(itemOnBranch(entries, "local"), "local#1");
+});
+
+test("pre-ledger rpiv plan results still count, and a broken ledger never falls back to display rows", () => {
+	const tasks = [task(1, "pending", { graph: "single-loop" })];
+	const plan = (state: Row) => read([
+		{ type: "message", timestamp: t(0), message: { role: "system", sections: { "straw-boss": "You are the standing main of Herdr tab 4" } } },
+		assistant(t(1), [call("p", "todo", { action: "create" })]), state,
+		result(t(3), "p", "todo", { details: { tasks } }),
+	]).summary.evals.plan_names_graph?.explanation;
+	assert.equal(plan(custom(t(2), "rpiv-todo-state", { tasks, nextId: 2 })), "graph_at_first_create");
+	assert.equal(plan(delta(2, "missing", tasks)), "no_plan");
+});
+
 test("31 deltas per branch, then a checkpoint resets both depth and task identity", () => {
 	const entries = [checkpoint(0, [])];
 	for (let i = 1; i <= 32; i++) entries.push(delta(i, `e${i - 1}`, [task(1, "in_progress", { subject: `iteration ${i}` })]));
