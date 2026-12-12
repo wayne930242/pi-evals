@@ -1,5 +1,5 @@
 /**
- * Work items of one session, rebuilt from its `todo/v1` snapshots (pi-todo-ledger), plus the facts the join needs:
+ * Work items of one session, rebuilt from pi-todo-ledger checkpoints and deltas, plus the facts the join needs:
  * the main's cost over time, its idle gaps and what woke it, and the subagents, review pairs and wraps it started.
  *
  * An item is one todo task from its `in_progress` transition to `completed`, `deleted` or the end of the session.
@@ -8,6 +8,7 @@
  * Only the subject leaves this module as text, cut to 80 characters (`titleOf`); every other string is a name.
  */
 import { safeName, titleOf } from "../schema.ts";
+import { TodoHistory } from "../todo-history.ts";
 
 export { titleOf };
 
@@ -116,6 +117,7 @@ interface Snapshot {
 	entry: string;
 	ts: string;
 	pred: number;
+	delta: boolean;
 	tasks: TaskLite[];
 	receiptCount: number;
 	receipt?: string;
@@ -216,8 +218,7 @@ const peerName = (id: string) => (UUIDISH.test(id) ? id.slice(0, 13) : safeName(
 
 export class WorkTracker {
 	private snaps: Snapshot[] = [];
-	/** entry id → index of the newest todo snapshot on its path (or -1). */
-	private todoAt = new Map<string, number>();
+	private history = new TodoHistory();
 	private costs: [number, number][] = [];
 	private gaps: Gap[] = [];
 	private idleFrom?: string;
@@ -228,24 +229,16 @@ export class WorkTracker {
 	private last = "";
 
 	/** Every entry, in file order, before it is otherwise handled. */
-	entry(entry: Obj, ts: string): void {
+	entry(entry: Obj, ts: string, todo = this.history.feed(entry)): void {
 		if (ts && ts > this.last) this.last = ts;
-		const id = str(entry.id);
-		const parent = str(entry.parentId);
-		const inherited = parent !== undefined ? (this.todoAt.get(parent) ?? -1) : this.snaps.length - 1;
-		if (entry.type === "custom" && entry.customType === "todo/v1") {
-			const data = obj(entry.data);
-			if (Array.isArray(data.tasks)) {
-				const tasks = data.tasks.map(liteOf).filter((t): t is TaskLite => !!t);
-				// Ledger appends one receipt per batch, in the same snapshot that adds the tasks.
-				const receipts = Array.isArray(data.receivedMoves) ? data.receivedMoves : [];
-				const receipt = receipts.length === (this.snaps[inherited]?.receiptCount ?? 0) + 1 ? named(receipts.at(-1)) : undefined;
-				this.snaps.push({ entry: id ?? String(this.snaps.length), ts, pred: inherited, tasks, receiptCount: receipts.length, receipt });
-				if (id) this.todoAt.set(id, this.snaps.length - 1);
-				return;
-			}
+		if (todo.change) {
+			const { pred, delta, rows, receipts } = todo.change;
+			const tasks = rows.map(liteOf).filter((t): t is TaskLite => !!t);
+			// Ledger appends one receipt per batch, in the same snapshot that adds the tasks.
+			const receipt = receipts.length === (this.snaps[pred]?.receiptCount ?? 0) + 1 ? named(receipts.at(-1)) : undefined;
+			this.snaps.push({ entry: str(entry.id) ?? String(this.snaps.length), ts, pred, delta, tasks, receiptCount: receipts.length, receipt });
+			return;
 		}
-		if (id) this.todoAt.set(id, inherited);
 		if (this.idleFrom && ts) {
 			const wake = wakeOf(entry);
 			if (wake) {
@@ -336,13 +329,15 @@ export class WorkTracker {
 			for (let i = leaf; i >= 0; i = this.snaps[i].pred) chain.unshift(i);
 			const live = new Map<number, { identity: string; item?: ItemRaw }>();
 			const leafTs = this.snaps[leaf].ts;
-			let prevSize = -1;
+			// Materialize only this branch's current list, not a full TaskLite array per delta.
+			const list = new Map<number, TaskLite>();
 			for (const si of chain) {
 				const snap = this.snaps[si];
 				const seen = new Set<number>();
-				const fresh = prevSize <= 0;
-				prevSize = snap.tasks.length;
-				for (const row of snap.tasks) {
+				const fresh = !list.size;
+				if (!snap.delta) list.clear();
+				for (const row of snap.tasks) list.set(row.id, row);
+				for (const row of snap.delta ? list.values() : snap.tasks) {
 					// Importing a whole snapshot can copy a tombstone; only the named source made the move.
 					const move = row.move;
 					if (move && move.from !== session) continue;

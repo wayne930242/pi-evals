@@ -8,6 +8,7 @@ import { dirname } from "node:path";
 import { DETECTORS } from "./detectors.ts";
 import { DETECTOR_META, type Text } from "./meta.ts";
 import { safeName, traceId } from "./schema.ts";
+import { tasksOf, TodoHistory } from "./todo-history.ts";
 import { liveItemKey } from "./work/track.ts";
 
 export const RULES = [...DETECTORS, "other"] as const;
@@ -129,8 +130,16 @@ export function itemOnBranch(branch: readonly unknown[] | undefined, session: st
 	for (let i = branch.length - 1; i >= 0; i--) {
 		const e = branch[i] as Entry;
 		if (e?.type !== "custom" || e.customType !== "todo/v1") continue;
-		const tasks = (e.data as { tasks?: unknown })?.tasks;
-		if (Array.isArray(tasks)) return liveItemKey(tasks, session);
+		if (!Array.isArray((e.data as { tasks?: unknown })?.tasks)) continue;
+		// A live branch is already one path. Only its last checkpoint and suffix can affect the label.
+		const history = new TodoHistory();
+		let latest = history.feed(e).current;
+		if (!latest) continue;
+		for (let j = i + 1; j < branch.length; j++) {
+			const frame = history.feed(branch[j]);
+			if (frame.change) latest = frame.current;
+		}
+		return latest && liveItemKey(tasksOf(latest), session);
 	}
 	return undefined;
 }

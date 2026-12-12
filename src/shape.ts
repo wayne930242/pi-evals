@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { anchorLine, ERA_START, isCheckRun, namesCheck, noticeKind, ProcessTracker } from "./detectors.ts";
 import { graphOfTodo, sbKindOf } from "./plan-graph.ts";
 import { safeName } from "./schema.ts";
+import { tasksOf, TodoHistory } from "./todo-history.ts";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
@@ -24,6 +25,7 @@ function counts(list: string[]): string {
 export async function sessionShape(file: string): Promise<string[]> {
 	const out: string[] = [];
 	const tracker = new ProcessTracker();
+	const todos = new TodoHistory();
 	const calls = new Map<string, { name: string; path?: string; check?: boolean; evidence?: string; action?: string; role?: string }>();
 	let start = "";
 	let seq = 0;
@@ -46,7 +48,8 @@ export async function sessionShape(file: string): Promise<string[]> {
 			continue;
 		}
 		seq += 1;
-		tracker.feed(entry);
+		const todo = todos.feed(entry);
+		tracker.feed(entry, todo);
 		const type = entry.type;
 		if (type === "session") {
 			start = str(entry.timestamp) ?? "";
@@ -56,8 +59,8 @@ export async function sessionShape(file: string): Promise<string[]> {
 		if (type === "compaction") push(entry, "compaction");
 		else if (type === "custom") {
 			const data = obj(entry.data);
-			if (entry.customType === "todo/v1" && Array.isArray(data.tasks)) {
-				const tasks = data.tasks.map(obj);
+			if (todo.change && todo.current) {
+				const tasks = tasksOf(todo.current);
 				const ev = tasks.flatMap((t) => (Array.isArray(t.evidence) ? t.evidence.map((e) => `evidence ${obj(e).result === "pass" ? "pass" : "fail"}`) : []));
 				const graph = tasks.some((t) => graphOfTodo(t)) ? "; graph named" : "";
 				const now = `todo list: ${counts(tasks.map((t) => safeName(t.status)))}${ev.length ? `; ${counts(ev)}` : ""}${graph}`;

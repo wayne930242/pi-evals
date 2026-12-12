@@ -8,6 +8,7 @@
  * the plan. The main's kind comes from its role prompt (system section or a role steer) and its kind entries.
  */
 import type { DetectorResult } from "./detectors.ts";
+import { tasksOf, TodoHistory } from "./todo-history.ts";
 
 /** The planning-rule block's first line (sb `planhint.ts` OPENING). */
 const RULE_OPENING = "sb: your open todos name no graph.";
@@ -52,19 +53,18 @@ export function sbKindOf(section: string): string | undefined {
 export class PlanGraphTracker {
 	private kind: string | undefined;
 	private wasMain = false;
-	private tasks: unknown[] | undefined;
+	private history = new TodoHistory();
 	private calls = new Map<string, boolean>();
 	/** The first plan (a create leaving open todos) named no graph; `rule`: sb's block came with it. */
 	private missed: { rule: boolean } | undefined;
 	private result: DetectorResult | undefined;
 
-	feed(entry: Obj): void {
+	feed(entry: Obj, todo = this.history.feed(entry)): void {
 		if (this.result) return;
 		const type = entry.type;
 		if (type === "custom") {
 			const data = obj(entry.data);
-			if (entry.customType === "todo/v1" && Array.isArray(data.tasks)) this.tasks = data.tasks;
-			else if (entry.customType === "straw-boss" && typeof data.duty === "string" && this.kind) this.setKind(data.duty);
+			if (entry.customType === "straw-boss" && typeof data.duty === "string" && this.kind) this.setKind(data.duty);
 			return;
 		}
 		if (type === "custom_message" && entry.customType === "straw-boss") {
@@ -88,8 +88,10 @@ export class PlanGraphTracker {
 			const create = this.calls.get(message.toolCallId)!;
 			this.calls.delete(message.toolCallId);
 			if (message.isError === true || !this.kind || !JUDGED.has(this.kind)) return;
-			const listed = obj(message.details).tasks;
-			this.todoResult(create, Array.isArray(listed) ? listed : (this.tasks ?? []), text(message.content).includes(RULE_OPENING));
+			// Keep the pre-ledger rpiv fallback only. Ledger tool results can list just the displayed subset.
+			const listed = todo.legacy ? obj(message.details).tasks : undefined;
+			const tasks = todo.current ? tasksOf(todo.current) : Array.isArray(listed) ? listed : [];
+			this.todoResult(create, tasks, text(message.content).includes(RULE_OPENING));
 		}
 	}
 

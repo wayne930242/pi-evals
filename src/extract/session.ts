@@ -10,6 +10,7 @@ import { dayOf } from "../paths.ts";
 import { projectKey } from "../project.ts";
 import { type Attrs, type EvalRecord, NAMES, record, safeName, type SkillTrigger, spanId, traceId } from "../schema.ts";
 import { skillFromPath, skillsFromBlocks, skillsFromCatalog, skillsFromCommand } from "../skills.ts";
+import { TodoHistory } from "../todo-history.ts";
 import { WorkTracker } from "../work/track.ts";
 
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -56,6 +57,7 @@ export class SessionReader {
 	private traceUsage?: { rec: EvalRecord; input: number; output: number; cacheRead: number; cacheWrite: number; cost: number; tools: number };
 	private calls = new Map<string, PendingCall>();
 	private monitorStart = new Map<string, string>();
+	private todos = new TodoHistory();
 	private tracker = new ProcessTracker();
 	private days: Record<string, DayAgg> = {};
 	private spawned: SessionSummary["spawned"] = [];
@@ -108,8 +110,9 @@ export class SessionReader {
 		const type = entry.type;
 		if (type === "session") return this.header(entry);
 		if (!this.start && ts) this.start = ts;
-		const kind = this.tracker.feed(entry);
-		this.work.entry(entry, ts);
+		const todo = this.todos.feed(entry);
+		const kind = this.tracker.feed(entry, todo);
+		this.work.entry(entry, ts, todo);
 		if (type === "model_change") {
 			this.model = safeName(`${str(entry.provider) ?? "?"}/${str(entry.modelId) ?? "?"}`);
 		} else if (type === "compaction") {

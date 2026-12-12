@@ -17,6 +17,7 @@
  */
 import { PlanGraphTracker } from "./plan-graph.ts";
 import type { Label } from "./schema.ts";
+import { tasksOf, type TodoFrame, TodoHistory } from "./todo-history.ts";
 
 /**
  * anchorloop 3.0.0 (one anchor rule and the close guard) reached this setup when weihung-basic-agent pinned it
@@ -100,12 +101,10 @@ const PROSE_FILE = /\.(?:md|markdown|txt|rst)$/i;
 const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|specs?)\/|[._-](?:test|spec)\.[A-Za-z]+$|_test\.(?:go|py|rb)$|(?:^|\/)test_[^/]+\.py$|Tests?\.cs$/;
 
 type Part = { type?: string; text?: string; id?: string; name?: string; arguments?: Record<string, unknown> };
-interface Task { status?: string; evidence?: unknown }
 type Entry = {
 	type?: string;
 	customType?: string;
 	content?: unknown;
-	data?: { v?: number; tasks?: Task[] };
 	details?: { monitorOutcome?: { monitorId?: unknown; exitCode?: unknown } };
 	message?: { role?: string; content?: unknown; toolCallId?: string; isError?: boolean; structuredContent?: { exit_code?: unknown } };
 };
@@ -122,19 +121,20 @@ export class ProcessTracker {
 	private firstChange = -1;
 	private lastChange = -1;
 	private lastNonProse = -1;
-	private tasks: Task[] | undefined;
+	private latestTodo: TodoFrame["current"];
 	private sawUser = false;
 	private briefAnchor = false;
 	private notices = new Map<NoticeKind, number>();
 	private plan = new PlanGraphTracker();
+	private history = new TodoHistory();
 
 	/** Notice kinds seen so far, for `anchorloop.close_guard.notice` records. */
-	feed(raw: unknown): NoticeKind | undefined {
+	feed(raw: unknown, todo = this.history.feed(raw)): NoticeKind | undefined {
 		const entry = raw as Entry;
 		const seq = ++this.seq;
-		if (entry && typeof entry === "object") this.plan.feed(entry as Record<string, unknown>);
-		if (entry?.type === "custom" && entry.customType === "todo/v1" && entry.data?.v === 1 && Array.isArray(entry.data.tasks)) {
-			this.tasks = entry.data.tasks;
+		if (entry && typeof entry === "object") this.plan.feed(entry as Record<string, unknown>, todo);
+		if (todo.change?.v === 1 && todo.current) {
+			this.latestTodo = todo.current;
 			return undefined;
 		}
 		if (entry?.type === "custom_message" && entry.customType === "pi-loop-monitor") {
@@ -249,7 +249,7 @@ export class ProcessTracker {
 
 	private todoEvidence(): DetectorResult {
 		const name = "todo_evidence";
-		const done = (this.tasks ?? []).filter((t) => t?.status === "completed");
+		const done = this.latestTodo ? tasksOf(this.latestTodo).filter((t) => t.status === "completed") : [];
 		if (!done.length) return { name, label: "na", explanation: "no_completed_task" };
 		const withEvidence = done.filter((t) => Array.isArray(t.evidence) && t.evidence.length > 0).length;
 		const value = withEvidence / done.length;
