@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.14.0
+
+Work items, labels and plan checks now follow `todo/delta-v1` changes between `todo/v1` checkpoints.
+The next extraction rebuilds cached summaries, treats `parentId: null` as a new root and skips invalid checkpoints that carry a session ID.
+For parallel calls in older sessions, the plan check still uses each call’s own task list.
+
+工作項目、標籤和計畫檢查現在會讀取 `todo/v1` 快照之間的 `todo/delta-v1` 變更。
+下次擷取資料時會重建摘要快取，從 `parentId: null` 另起一條分支，並略過附有工作階段識別碼但格式不符的快照。
+舊紀錄裡若有多次並行呼叫，計畫檢查仍以每次呼叫各自回傳的清單為準。
+
 ## 0.13.1
 
 - A todo moved to another session with pi-todo-ledger `move` counts as a handoff, not a delete. Source and destination join by `uid`, legacy rows by `origin.session` and `origin.id`; a task completed after the move counts for the receiver. A move no session received is reported as `orphaned_move`. Neither counts as a deletion at the source.
