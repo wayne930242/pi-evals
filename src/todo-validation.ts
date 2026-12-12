@@ -3,7 +3,7 @@ type Obj = Record<string, unknown>;
 const object = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
 const string = (v: unknown): v is string => typeof v === "string";
 const name = (v: unknown) => string(v) && v.length > 0;
-const positive = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+const positive = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
 const matches = (v: unknown, re: RegExp) => string(v) && re.test(v);
 const moveId = (v: unknown) => matches(v, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const outcome = (v: unknown) => v === "pass" || v === "fail";
@@ -57,10 +57,5 @@ export function validBatch(data: Obj, rows: unknown[], delta: boolean): boolean 
 	if (!opt(data.parent, (p) => object(p) && name(p.session) && name(p.item))) return false;
 	const moves = data.receivedMoves;
 	if (moves !== undefined && !(Array.isArray(moves) && moves.every(moveId) && new Set(moves).size === moves.length)) return false;
-	const seen = new Set<number>();
-	for (const row of rows) {
-		if (!task(row) || seen.has(row.id)) return false;
-		seen.add(row.id);
-	}
-	return true;
+	return rows.every(task);
 }

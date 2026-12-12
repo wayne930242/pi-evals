@@ -9,20 +9,19 @@
  */
 import { safeName, titleOf } from "../schema.ts";
 import { TodoHistory } from "../todo-history.ts";
+import { activeKey, type ItemStatus, liteOf, named, ownKey, type TaskLite } from "../todo-row.ts";
 
 export { titleOf };
+export type { ItemStatus } from "../todo-row.ts";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
 const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-// Invalid names must not collide on the shared key "redacted".
-const named = (v: unknown) => (typeof v === "string" && v && safeName(v) === v ? v : undefined);
 
 /** A main idle this long or longer is a stall. */
 export const STALL_MS = 120_000;
 
 export type StallKind = "human" | "peer" | "child" | "timer" | "ci" | "device";
-export type ItemStatus = "pending" | "in_progress" | "completed" | "deleted" | "handoff";
 
 export interface Gap {
 	/** ISO start (the main's turn ended, or a blocking question was asked) and end (what woke it). */
@@ -98,21 +97,6 @@ export interface SessionWork {
 	unattributed: number;
 }
 
-interface TaskLite {
-	id: number;
-	status: ItemStatus;
-	title: string;
-	owner?: string;
-	uid?: string;
-	origin?: string;
-	originId?: number;
-	move?: { from: string; to: string; completed: boolean; moveId?: string };
-	evidence: number;
-	shas: string[];
-	refs: string[];
-	blockedBy: number;
-}
-
 interface Snapshot {
 	entry: string;
 	ts: string;
@@ -123,49 +107,9 @@ interface Snapshot {
 	receipt?: string;
 }
 
-const CHILD_REF = /^child:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const STATUSES = new Set(["pending", "in_progress", "completed", "deleted"]);
-
-function liteOf(raw: unknown): TaskLite | undefined {
-	const t = obj(raw);
-	if (typeof t.id !== "number" || !Number.isInteger(t.id)) return undefined;
-	const status = (STATUSES.has(String(t.status)) ? t.status : "pending") as ItemStatus;
-	const evidence = Array.isArray(t.evidence) ? t.evidence.map(obj) : [];
-	const shas: string[] = [];
-	for (const e of evidence) {
-		const sha = str(e.sha);
-		if (sha && /^[0-9a-f]{6,40}$/i.test(sha) && !shas.includes(sha)) shas.push(sha);
-	}
-	// Only a `child:<subagent id>` ref is kept: it joins the child to the item. A tool call id needs no storing.
-	const refs = evidence.map((e) => str(e.ref)).filter((r): r is string => !!r && CHILD_REF.test(r));
-	const uid = named(t.uid);
-	const origin = named(obj(t.origin).session);
-	const originId = obj(t.origin).id;
-	const moved = obj(t.moved);
-	const from = named(moved.from), to = named(moved.to);
-	return {
-		id: t.id,
-		status,
-		title: titleOf(t.subject),
-		owner: str(t.owner) ? safeName(t.owner) : undefined,
-		uid,
-		origin,
-		originId: typeof originId === "number" && Number.isSafeInteger(originId) && originId > 0 ? originId : undefined,
-		move: status === "deleted" && from && to ? { from, to, completed: moved.status === "completed", moveId: named(moved.moveId) } : undefined,
-		evidence: evidence.length,
-		shas,
-		refs,
-		blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.length : 0,
-	};
-}
-
-/** A task's own key: its uid, else `<origin session>#<id>` for a task handed over from another session. */
-const ownKey = (task: TaskLite) => task.uid ?? (task.origin ? `${task.origin}#${task.originId ?? task.id}` : undefined);
-
 /** The key of the task in progress in a live todo list, as the back-fill keys it on the session's main branch. */
 export function liveItemKey(tasks: readonly unknown[], session: string): string | undefined {
-	const task = tasks.map(liteOf).find((x) => x?.status === "in_progress");
-	return task && (ownKey(task) ?? `${session}#${task.id}`);
+	return activeKey(tasks.map(liteOf).filter((x): x is TaskLite => !!x), session);
 }
 
 /** The kind of stall a waking entry ends, or undefined when the entry does not start a turn. */
@@ -232,8 +176,7 @@ export class WorkTracker {
 	entry(entry: Obj, ts: string, todo = this.history.feed(entry)): void {
 		if (ts && ts > this.last) this.last = ts;
 		if (todo.change) {
-			const { pred, delta, rows, receipts } = todo.change;
-			const tasks = rows.map(liteOf).filter((t): t is TaskLite => !!t);
+			const { pred, delta, rows: tasks, receipts } = todo.change;
 			// Ledger appends one receipt per batch, in the same snapshot that adds the tasks.
 			const receipt = receipts.length === (this.snaps[pred]?.receiptCount ?? 0) + 1 ? named(receipts.at(-1)) : undefined;
 			this.snaps.push({ entry: str(entry.id) ?? String(this.snaps.length), ts, pred, delta, tasks, receiptCount: receipts.length, receipt });
@@ -363,7 +306,7 @@ export class WorkTracker {
 				for (const [id, cur] of live) {
 					if (seen.has(id)) continue;
 					// Removed from the list (a clear, or a handover that drops it) while not finished: it was dropped here.
-					if (cur.item && (cur.item.status === "pending" || cur.item.status === "in_progress")) this.step(cur.item, { ...lastLite(cur.item), status: "deleted" }, snap.ts);
+					if (cur.item && (cur.item.status === "pending" || cur.item.status === "in_progress")) this.step(cur.item, { ...cur.item, status: "deleted" }, snap.ts);
 					live.delete(id);
 				}
 			}
@@ -404,7 +347,7 @@ export class WorkTracker {
 		};
 	}
 
-	private step(item: ItemRaw, task: TaskLite, ts: string) {
+	private step(item: ItemRaw, task: Pick<TaskLite, "status" | "uid" | "title" | "owner" | "evidence" | "shas" | "refs" | "blockedBy">, ts: string) {
 		const was = item.status;
 		if (task.uid && item.uid !== task.uid) item.key = item.uid = task.uid;
 		Object.assign(item, { title: task.title || item.title, owner: task.owner ?? item.owner, evidence: task.evidence, shas: task.shas, refs: task.refs, blockedBy: task.blockedBy });
@@ -421,8 +364,4 @@ export class WorkTracker {
 		if (task.status === "completed" || task.status === "deleted" || task.status === "handoff") item.close = ts;
 		else if (task.status === "pending") item.close = undefined;
 	}
-}
-
-function lastLite(item: ItemRaw): TaskLite {
-	return { id: item.id, status: item.status, title: item.title, owner: item.owner, uid: item.uid, origin: item.origin, evidence: item.evidence, shas: item.shas, refs: item.refs, blockedBy: item.blockedBy };
 }

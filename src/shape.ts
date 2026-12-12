@@ -6,7 +6,7 @@
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { anchorLine, ERA_START, isCheckRun, namesCheck, noticeKind, ProcessTracker } from "./detectors.ts";
-import { graphOfTodo, sbKindOf } from "./plan-graph.ts";
+import { sbKindOf } from "./plan-graph.ts";
 import { safeName } from "./schema.ts";
 import { tasksOf, TodoHistory } from "./todo-history.ts";
 
@@ -61,9 +61,13 @@ export async function sessionShape(file: string): Promise<string[]> {
 			const data = obj(entry.data);
 			if (todo.change && todo.current) {
 				const tasks = tasksOf(todo.current);
-				const ev = tasks.flatMap((t) => (Array.isArray(t.evidence) ? t.evidence.map((e) => `evidence ${obj(e).result === "pass" ? "pass" : "fail"}`) : []));
-				const graph = tasks.some((t) => graphOfTodo(t)) ? "; graph named" : "";
-				const now = `todo list: ${counts(tasks.map((t) => safeName(t.status)))}${ev.length ? `; ${counts(ev)}` : ""}${graph}`;
+				const pass = tasks.reduce((n, t) => n + t.passes, 0);
+				const fail = tasks.reduce((n, t) => n + t.evidence - t.passes, 0);
+				const ev = [pass && `${pass} evidence pass`, fail && `${fail} evidence fail`].filter(Boolean);
+				// As with counts(), show whichever result occurred first before the other.
+				if (!tasks.find((t) => t.evidence)?.firstPassed) ev.reverse();
+				const graph = tasks.some((t) => t.graph) ? "; graph named" : "";
+				const now = `todo list: ${counts(tasks.map((t) => safeName(t.status)))}${ev.length ? `; ${ev.join(", ")}` : ""}${graph}`;
 				if (now !== lastTodo) push(entry, now);
 				lastTodo = now;
 			} else if (entry.customType === "straw-boss" && typeof data.duty === "string") push(entry, `sb kind ${safeName(data.duty)} (kind entry)`);

@@ -9,10 +9,12 @@
  */
 import type { DetectorResult } from "./detectors.ts";
 import { tasksOf, TodoHistory } from "./todo-history.ts";
+import { graphOfTodo } from "./todo-row.ts";
+
+export { graphOfTodo, legacyGraph } from "./todo-row.ts";
 
 /** The planning-rule block's first line (sb `planhint.ts` OPENING). */
 const RULE_OPENING = "sb: your open todos name no graph.";
-const GRAPHS = new Set(["single-loop", "fan-out/fan-in", "orchestrator-worker"]);
 const JUDGED = new Set(["coordinator", "standing"]);
 const MAIN_PROMPT = /You are the main agent of Herdr tab .*?,? of kind ([a-z]+)/;
 const STANDING_PROMPT = /You are the standing main of Herdr tab /;
@@ -20,24 +22,9 @@ const STANDING_PROMPT = /You are the standing main of Herdr tab /;
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
 
-/** A legacy `metadata.graph` as mains wrote it, normalised like sb's `graphOf`. */
-export function legacyGraph(v: unknown): string | undefined {
-	if (v === "orchestrator-worker") return v;
-	if (v === "fan-out/fan-in" || v === "fan-out") return "fan-out/fan-in";
-	if (v === "single" || (typeof v === "string" && v.startsWith("single-loop"))) return "single-loop";
-	return undefined;
-}
-
-/** A todo's graph: its own field when it is a graph name, else its legacy metadata. */
-export function graphOfTodo(todo: unknown): string | undefined {
-	const t = obj(todo);
-	if (typeof t.graph === "string" && GRAPHS.has(t.graph)) return t.graph;
-	return legacyGraph(obj(t.metadata).graph);
-}
-
-/** The plan's open todos: not completed or deleted, and not a train's step. */
-function openOf(tasks: unknown[]): Obj[] {
-	return tasks.map(obj).filter((t) => t.status !== "completed" && t.status !== "deleted" && !obj(t.metadata).sb);
+function legacyPlanRow(raw: unknown) {
+	const t = obj(raw);
+	return { status: t.status, train: !!obj(t.metadata).sb, graph: graphOfTodo(t) };
 }
 
 function text(content: unknown): string {
@@ -88,10 +75,14 @@ export class PlanGraphTracker {
 			const create = this.calls.get(message.toolCallId)!;
 			this.calls.delete(message.toolCallId);
 			if (message.isError === true || !this.kind || !JUDGED.has(this.kind)) return;
-			// Keep the pre-ledger rpiv fallback only. Ledger tool results can list just the displayed subset.
-			const listed = todo.legacy ? obj(message.details).tasks : undefined;
-			const tasks = todo.current ? tasksOf(todo.current) : Array.isArray(listed) ? listed : [];
-			this.todoResult(create, tasks, text(message.content).includes(RULE_OPENING));
+			// Legacy full results describe each parallel call, even when every sibling snapshot precedes
+			// the first result. New partial cards are display only; read their branch's ledger instead.
+			const details = obj(message.details);
+			const tasks = details.partial !== true && Array.isArray(details.tasks)
+				? details.tasks.map(legacyPlanRow)
+				: todo.current ? tasksOf(todo.current) : [];
+			const open = tasks.filter((t) => !t.train && t.status !== "completed" && t.status !== "deleted");
+			this.todoResult(create, open, text(message.content).includes(RULE_OPENING));
 		}
 	}
 
@@ -100,10 +91,9 @@ export class PlanGraphTracker {
 		if (kind && JUDGED.has(kind)) this.wasMain = true;
 	}
 
-	private todoResult(create: boolean, tasks: unknown[], rule: boolean) {
+	private todoResult(create: boolean, open: { graph?: string }[], rule: boolean) {
 		const name = "plan_names_graph";
-		const open = openOf(tasks);
-		const named = open.some((t) => graphOfTodo(t));
+		const named = open.some((t) => t.graph);
 		if (!this.missed) {
 			if (!create || !open.length) return;
 			if (named) this.result = { name, label: "pass", explanation: "graph_at_first_create" };

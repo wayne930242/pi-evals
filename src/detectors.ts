@@ -133,7 +133,7 @@ export class ProcessTracker {
 		const entry = raw as Entry;
 		const seq = ++this.seq;
 		if (entry && typeof entry === "object") this.plan.feed(entry as Record<string, unknown>, todo);
-		if (todo.change?.v === 1 && todo.current) {
+		if (todo.change && todo.current) {
 			this.latestTodo = todo.current;
 			return undefined;
 		}
@@ -251,7 +251,7 @@ export class ProcessTracker {
 		const name = "todo_evidence";
 		const done = this.latestTodo ? tasksOf(this.latestTodo).filter((t) => t.status === "completed") : [];
 		if (!done.length) return { name, label: "na", explanation: "no_completed_task" };
-		const withEvidence = done.filter((t) => Array.isArray(t.evidence) && t.evidence.length > 0).length;
+		const withEvidence = done.filter((t) => t.evidence > 0).length;
 		const value = withEvidence / done.length;
 		return { name, label: value === 1 ? "pass" : "fail", value, explanation: value === 1 ? "all_evidenced" : "completed_without_evidence" };
 	}

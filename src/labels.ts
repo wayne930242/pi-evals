@@ -9,7 +9,7 @@ import { DETECTORS } from "./detectors.ts";
 import { DETECTOR_META, type Text } from "./meta.ts";
 import { safeName, traceId } from "./schema.ts";
 import { tasksOf, TodoHistory } from "./todo-history.ts";
-import { liveItemKey } from "./work/track.ts";
+import { activeKey } from "./todo-row.ts";
 
 export const RULES = [...DETECTORS, "other"] as const;
 export type Rule = (typeof RULES)[number];
@@ -139,7 +139,7 @@ export function itemOnBranch(branch: readonly unknown[] | undefined, session: st
 			const frame = history.feed(branch[j]);
 			if (frame.change) latest = frame.current;
 		}
-		return latest && liveItemKey(tasksOf(latest), session);
+		return latest && activeKey(tasksOf(latest), session);
 	}
 	return undefined;
 }
